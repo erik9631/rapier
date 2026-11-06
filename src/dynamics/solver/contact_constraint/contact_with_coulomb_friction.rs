@@ -46,6 +46,9 @@ pub(crate) struct ContactWithCoulombFrictionBuilder {
     /// The pair's restitution coefficient (needed by `update` to recompute the
     /// restitution rhs seed).
     restitution: SimdReal,
+    /// Each active point's share of the manifold's `max_contact_force`, in Newtons; `update`
+    /// turns it into the point's most impulse per substep.
+    max_point_force: SimdReal,
 }
 
 impl ContactWithCoulombFrictionBuilder {
@@ -136,6 +139,10 @@ impl ContactWithCoulombFrictionBuilder {
         // Friction/restitution are per-manifold (see `ContactManifoldData`).
         let friction = SimdReal::from(array![|ii| manifolds[ii].data.friction]);
         let restitution = SimdReal::from(array![|ii| manifolds[ii].data.restitution]);
+        // Split evenly over the lane's active points: together they push with at most the
+        // manifold's limit.
+        let max_point_force = SimdReal::from(array![|ii| manifolds[ii].data.max_contact_force
+            / counts[ii].max(1) as Real]);
 
         let manifold_points = array![|ii| &manifolds[ii].data.solver_contacts[..counts[ii]]];
 
@@ -148,6 +155,7 @@ impl ContactWithCoulombFrictionBuilder {
         out_constraint.num_contacts = num_points as u8;
         out_builder.local_n1 = poses1.rotation.inverse() * force_dir1;
         out_builder.restitution = restitution;
+        out_builder.max_point_force = max_point_force;
         #[cfg(feature = "dim3")]
         {
             out_constraint.tangent1 = tangents1[0];
@@ -436,7 +444,10 @@ impl ContactWithCoulombFrictionBuilder {
                 // value is what the substep applied (its warm-start included), whereas the
                 // scaling only sets what this substep starts from.
                 normal_part.impulse_accumulator += normal_part.impulse;
-                normal_part.impulse *= warmstart_coeff;
+                normal_part.max_impulse = self.max_point_force * SimdReal::splat(params.dt);
+                // A warm start past the limit would push harder than the point can.
+                normal_part.impulse =
+                    (normal_part.impulse * warmstart_coeff).simd_min(normal_part.max_impulse);
             }
 
             // tangent parts.

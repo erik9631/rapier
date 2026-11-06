@@ -744,6 +744,18 @@ pub struct ContactManifoldData {
     /// The effective restitution coefficient of this manifold's contacts.
     #[cfg_attr(feature = "serde-serialize", serde(default))]
     pub restitution: Real,
+    /// The largest force, in Newtons, this manifold's contacts push with together along the
+    /// normal: the lesser of both colliders' [`ColliderMaterial::max_contact_force`], split
+    /// evenly over the active contacts by the solver. Infinite (rigid) by default.
+    ///
+    /// [`ColliderMaterial::max_contact_force`]: crate::geometry::ColliderMaterial::max_contact_force
+    #[cfg_attr(feature = "serde-serialize", serde(default = "infinite_contact_force"))]
+    pub max_contact_force: Real,
+}
+
+#[cfg(feature = "serde-serialize")]
+fn infinite_contact_force() -> Real {
+    Real::INFINITY
 }
 
 /// A single solver contact.
@@ -968,6 +980,7 @@ impl ContactManifoldData {
             user_data: 0,
             friction: 0.0,
             restitution: 0.0,
+            max_contact_force: Real::INFINITY,
         }
     }
 

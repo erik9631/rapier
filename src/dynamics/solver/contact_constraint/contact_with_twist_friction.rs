@@ -52,6 +52,9 @@ pub(crate) struct ContactWithTwistFrictionBuilder<N: ScalarType> {
     /// The pair's restitution coefficient (needed by `update` to recompute the
     /// restitution rhs seed).
     restitution: N,
+    /// Each active point's share of the manifold's `max_contact_force`, in Newtons; `update`
+    /// turns it into the point's most impulse per substep.
+    max_point_force: N,
 }
 
 impl ContactWithTwistFrictionBuilder<SimdReal> {
@@ -138,6 +141,10 @@ impl ContactWithTwistFrictionBuilder<SimdReal> {
         // Friction/restitution are per-manifold (see `ContactManifoldData`).
         let friction = SimdReal::from(array![|ii| manifolds[ii].data.friction]);
         let restitution = SimdReal::from(array![|ii| manifolds[ii].data.restitution]);
+        // Split evenly over the lane's active points: together they push with at most the
+        // manifold's limit.
+        let max_point_force = SimdReal::from(array![|ii| manifolds[ii].data.max_contact_force
+            / counts[ii].max(1) as Real]);
 
         let manifold_points = array![|ii| &manifolds[ii].data.solver_contacts[..counts[ii]]];
 
@@ -153,6 +160,7 @@ impl ContactWithTwistFrictionBuilder<SimdReal> {
         out_constraint.ii2 = poses2.ii;
         out_builder.local_n1 = poses1.rotation.inverse() * force_dir1;
         out_builder.restitution = restitution;
+        out_builder.max_point_force = max_point_force;
         out_constraint.solver_vel1 = ids1;
         out_constraint.solver_vel2 = ids2;
         out_constraint.manifold_id = manifold_id;
@@ -499,7 +507,10 @@ impl ContactWithTwistFrictionBuilder<SimdReal> {
                 // Bank the previous substep's impulse before the warm-start scaling (see the
                 // coulomb-friction `update`).
                 normal_part.impulse_accumulator += normal_part.impulse;
-                normal_part.impulse *= warmstart_coeff;
+                normal_part.max_impulse = self.max_point_force * SimdReal::splat(params.dt);
+                // A warm start past the limit would push harder than the point can.
+                normal_part.impulse =
+                    (normal_part.impulse * warmstart_coeff).simd_min(normal_part.max_impulse);
             }
         }
 

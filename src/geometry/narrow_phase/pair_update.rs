@@ -368,6 +368,11 @@ pub(super) fn process_pair(
             co1.material.restitution_combine_rule,
             co2.material.restitution_combine_rule,
         );
+        // The weaker side gives way first.
+        let max_contact_force = co1
+            .material
+            .max_contact_force
+            .min(co2.material.max_contact_force);
 
         /*
          *
@@ -498,6 +503,7 @@ pub(super) fn process_pair(
                 manifold.data.solver_flags = solver_flags;
                 manifold.data.friction = friction;
                 manifold.data.restitution = restitution;
+                manifold.data.max_contact_force = max_contact_force;
                 manifold.data.relative_dominance =
                     dominance1.effective_group(&rb_type1) - dominance2.effective_group(&rb_type2);
                 manifold.data.normal = world_pos1.rotation * manifold.local_n1;
@@ -529,6 +535,7 @@ pub(super) fn process_pair(
             manifold.data.solver_flags = solver_flags;
             manifold.data.friction = friction;
             manifold.data.restitution = restitution;
+            manifold.data.max_contact_force = max_contact_force;
             manifold.data.relative_dominance =
                 dominance1.effective_group(&rb_type1) - dominance2.effective_group(&rb_type2);
             manifold.data.normal = world_pos1.rotation * manifold.local_n1;

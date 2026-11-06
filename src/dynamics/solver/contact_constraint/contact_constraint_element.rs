@@ -189,6 +189,9 @@ pub(crate) struct ContactConstraintNormalPart<N: ScalarType> {
     /// Per-point softness (see `ContactConstraintNormalPartSlim::cfm_factor`):
     /// separated (speculative) points are solved rigidly.
     pub cfm_factor: N,
+    /// The most impulse this point may push with in one substep: its share of the manifold's
+    /// `max_contact_force`, times the substep. Infinite for rigid contacts.
+    pub max_impulse: N,
     // For coupled constraint pairs, even constraints store the
     // diagonal of the projected mass matrix. Odd constraints
     // store the off-diagonal element of the projected mass matrix,
@@ -210,6 +213,7 @@ impl<N: ScalarType> ContactConstraintNormalPart<N> {
             impulse_accumulator: N::zero(),
             r: N::zero(),
             cfm_factor: N::zero(),
+            max_impulse: N::splat(crate::math::Real::INFINITY),
             #[cfg(feature = "block-solver")]
             r_mat_elts: [N::zero(); 2],
         }
@@ -253,7 +257,8 @@ impl<N: ScalarType> ContactConstraintNormalPart<N> {
             - dir1.gdot(solver_vel2.linear)
             + self.torque_dir2.gdot(solver_vel2.angular)
             + self.rhs;
-        let new_impulse = self.cfm_factor * (self.impulse - self.r * dvel).simd_max(N::zero());
+        let new_impulse = (self.cfm_factor * (self.impulse - self.r * dvel).simd_max(N::zero()))
+            .simd_min(self.max_impulse);
         let dlambda = new_impulse - self.impulse;
         self.impulse = new_impulse;
 
@@ -286,7 +291,9 @@ impl<N: ScalarType> ContactConstraintNormalPart<N> {
             + self.torque_dir2.gdot(solver_vel2.angular)
             + seed;
         let gate = seed.simd_lt(N::zero()) & self.total_impulse().simd_gt(N::zero());
-        let new_impulse = (self.impulse - self.r * dvel).simd_max(N::zero());
+        let new_impulse = (self.impulse - self.r * dvel)
+            .simd_max(N::zero())
+            .simd_min(self.max_impulse);
         let new_impulse = new_impulse.select(gate, self.impulse);
         let dlambda = new_impulse - self.impulse;
         self.impulse = new_impulse;
@@ -405,6 +412,11 @@ impl<N: ScalarType> ContactConstraintNormalPart<N> {
             constraint_a.r_mat_elts,
             Vector2::new(constraint_a.cfm_factor, constraint_b.cfm_factor),
         );
+        // The block solve knows no upper bound: a point past its limit is projected back to it.
+        let new_impulse = Vector2::new(
+            new_impulse.x.simd_min(constraint_a.max_impulse),
+            new_impulse.y.simd_min(constraint_b.max_impulse),
+        );
 
         let dlambda = new_impulse - prev_impulse;
 
@@ -443,6 +455,9 @@ pub(crate) struct ContactConstraintNormalPartSlim<N: ScalarType> {
     /// (`massScale = 1`, `impulseScale = 0`): perfectly inelastic touchdowns damp stack
     /// rocking; a constraint-wide cfm under-stops each touchdown and pumps tall stacks.
     pub cfm_factor: N,
+    /// The most impulse this point may push with in one substep: its share of the manifold's
+    /// `max_contact_force`, times the substep. Infinite for rigid contacts.
+    pub max_impulse: N,
     /// See [`ContactConstraintNormalPart::r_mat_elts`]: the 2×2 block-solve
     /// elements coupling this point with its pair partner.
     #[cfg(feature = "block-solver")]
@@ -492,7 +507,8 @@ where
             - dir1.gdot(solver_vel2.linear)
             + self.torque_dir2.gdot(solver_vel2.angular)
             + self.rhs;
-        let new_impulse = self.cfm_factor * (self.impulse - self.r * dvel).simd_max(N::zero());
+        let new_impulse = (self.cfm_factor * (self.impulse - self.r * dvel).simd_max(N::zero()))
+            .simd_min(self.max_impulse);
         let dlambda = new_impulse - self.impulse;
         self.impulse = new_impulse;
 
@@ -521,7 +537,9 @@ where
             + self.torque_dir2.gdot(solver_vel2.angular)
             + seed;
         let gate = seed.simd_lt(N::zero()) & self.total_impulse().simd_gt(N::zero());
-        let new_impulse = (self.impulse - self.r * dvel).simd_max(N::zero());
+        let new_impulse = (self.impulse - self.r * dvel)
+            .simd_max(N::zero())
+            .simd_min(self.max_impulse);
         let new_impulse = new_impulse.select(gate, self.impulse);
         let dlambda = new_impulse - self.impulse;
         self.impulse = new_impulse;
@@ -582,6 +600,11 @@ where
             constraint_b.r,
             constraint_a.r_mat_elts,
             Vector2::new(constraint_a.cfm_factor, constraint_b.cfm_factor),
+        );
+        // The block solve knows no upper bound: a point past its limit is projected back to it.
+        let new_impulse = Vector2::new(
+            new_impulse.x.simd_min(constraint_a.max_impulse),
+            new_impulse.y.simd_min(constraint_b.max_impulse),
         );
 
         let dlambda = new_impulse - prev_impulse;

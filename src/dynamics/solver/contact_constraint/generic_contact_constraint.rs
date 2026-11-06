@@ -242,6 +242,8 @@ impl GenericContactConstraintBuilder {
                     impulse_accumulator: -pt_data.warmstart_impulse,
                     impulse: pt_data.warmstart_impulse,
                     r,
+                    // Multibody contacts are rigid: no force limit.
+                    max_impulse: Real::INFINITY,
                     #[cfg(feature = "block-solver")]
                     r_mat_elts: [0.0; 2],
                 };

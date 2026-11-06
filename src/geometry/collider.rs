@@ -268,6 +268,18 @@ impl Collider {
         self.material.friction = coefficient
     }
 
+    /// The largest force, in Newtons, a contact with this collider can push with along its
+    /// normal; see [`ColliderMaterial::max_contact_force`].
+    pub fn max_contact_force(&self) -> Real {
+        self.material.max_contact_force
+    }
+
+    /// Sets the largest force, in Newtons, a contact with this collider can push with along its
+    /// normal; see [`ColliderMaterial::max_contact_force`].
+    pub fn set_max_contact_force(&mut self, force: Real) {
+        self.material.max_contact_force = force
+    }
+
     /// The combine rule used by this collider to combine its friction
     /// coefficient with the friction coefficient of the other collider it
     /// is in contact with.
@@ -703,6 +715,9 @@ pub struct ColliderBuilder {
     pub friction_combine_rule: CoefficientCombineRule,
     /// The restitution coefficient of the collider to be built.
     pub restitution: Real,
+    /// The largest force a contact with the collider to be built can push with; see
+    /// [`ColliderMaterial::max_contact_force`].
+    pub max_contact_force: Real,
     /// The rule used to combine two restitution coefficients.
     pub restitution_combine_rule: CoefficientCombineRule,
     /// The position of this collider.
@@ -743,6 +758,7 @@ impl ColliderBuilder {
             mass_properties: ColliderMassProps::default(),
             friction: Self::default_friction(),
             restitution: 0.0,
+            max_contact_force: Real::INFINITY,
             position: Pose::IDENTITY,
             is_sensor: false,
             user_data: 0,
@@ -1304,6 +1320,13 @@ impl ColliderBuilder {
         self
     }
 
+    /// Sets the largest force, in Newtons, a contact with this collider can push with along its
+    /// normal; see [`ColliderMaterial::max_contact_force`].
+    pub fn max_contact_force(mut self, force: Real) -> Self {
+        self.max_contact_force = force;
+        self
+    }
+
     /// Sets how friction coefficients are combined when two colliders touch.
     ///
     /// Options: Average, Min, Max, Multiply. Default is Average.
@@ -1482,6 +1505,7 @@ impl ColliderBuilder {
             restitution: self.restitution,
             friction_combine_rule: self.friction_combine_rule,
             restitution_combine_rule: self.restitution_combine_rule,
+            max_contact_force: self.max_contact_force,
         };
         let flags = ColliderFlags {
             collision_groups: self.collision_groups,
