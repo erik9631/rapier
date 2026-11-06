@@ -3,7 +3,9 @@
 //! and the per-body continuous solve.
 
 use crate::alloc_prelude::*;
-use crate::dynamics::{RigidBody, RigidBodyHandle, RigidBodySet, SoftBodySet};
+use crate::dynamics::{
+    CoefficientCombineRule, RigidBody, RigidBodyHandle, RigidBodySet, SoftBodySet,
+};
 use crate::geometry::{Collider, ColliderHandle, ColliderSet};
 use crate::math::{Pose, Real, Vector};
 use crate::parry::bounding_volume::Aabb;
@@ -47,6 +49,18 @@ fn tier_allows(rb1: &RigidBody, rb2: Option<&RigidBody>, co2: &Collider) -> bool
     } else {
         is_auto_target(rb2, co2)
     }
+}
+
+/// Returns `true` if a contact between the two colliders has a finite force limit, combined as
+/// the narrow phase combines it: such a contact may give way, so CCD must not stop the body at it.
+fn contact_can_give_way(co1: &Collider, co2: &Collider) -> bool {
+    CoefficientCombineRule::combine(
+        co1.material.max_contact_force,
+        co2.material.max_contact_force,
+        co1.material.max_contact_force_combine_rule,
+        co2.material.max_contact_force_combine_rule,
+    )
+    .is_finite()
 }
 
 /// Returns `true` if the user's `filter_contact_pair` hook rejected this pair. Mirrors the
@@ -592,6 +606,12 @@ pub(super) fn sweep_fast_body(
                 return;
             }
             if !co1.flags.collision_groups.test(co2.flags.collision_groups) {
+                return;
+            }
+            // A contact that can give way (a finite combined force limit) lets the body press
+            // into the other side: stopping it at the surface would fight the solver, holding
+            // the body still while its velocity grows. CCD only guards rigid contacts.
+            if contact_can_give_way(co1, co2) {
                 return;
             }
 
