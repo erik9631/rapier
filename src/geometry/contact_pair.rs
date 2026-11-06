@@ -745,8 +745,9 @@ pub struct ContactManifoldData {
     #[cfg_attr(feature = "serde-serialize", serde(default))]
     pub restitution: Real,
     /// The largest force, in Newtons, this manifold's contacts push with together along the
-    /// normal: the lesser of both colliders' [`ColliderMaterial::max_contact_force`], split
-    /// evenly over the active contacts by the solver. Infinite (rigid) by default.
+    /// normal: both colliders' [`ColliderMaterial::max_contact_force`] combined by their
+    /// combine rule, split evenly over the active contacts by the solver. Infinite (rigid) by
+    /// default.
     ///
     /// [`ColliderMaterial::max_contact_force`]: crate::geometry::ColliderMaterial::max_contact_force
     #[cfg_attr(feature = "serde-serialize", serde(default = "infinite_contact_force"))]

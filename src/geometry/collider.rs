@@ -280,6 +280,18 @@ impl Collider {
         self.material.max_contact_force = force
     }
 
+    /// The rule combining this collider's `max_contact_force` with the other collider's; see
+    /// [`ColliderMaterial::max_contact_force_combine_rule`].
+    pub fn max_contact_force_combine_rule(&self) -> CoefficientCombineRule {
+        self.material.max_contact_force_combine_rule
+    }
+
+    /// Sets the rule combining this collider's `max_contact_force` with the other collider's;
+    /// see [`ColliderMaterial::max_contact_force_combine_rule`].
+    pub fn set_max_contact_force_combine_rule(&mut self, rule: CoefficientCombineRule) {
+        self.material.max_contact_force_combine_rule = rule;
+    }
+
     /// The combine rule used by this collider to combine its friction
     /// coefficient with the friction coefficient of the other collider it
     /// is in contact with.
@@ -718,6 +730,9 @@ pub struct ColliderBuilder {
     /// The largest force a contact with the collider to be built can push with; see
     /// [`ColliderMaterial::max_contact_force`].
     pub max_contact_force: Real,
+    /// How that limit combines with the other collider's; see
+    /// [`ColliderMaterial::max_contact_force_combine_rule`].
+    pub max_contact_force_combine_rule: CoefficientCombineRule,
     /// The rule used to combine two restitution coefficients.
     pub restitution_combine_rule: CoefficientCombineRule,
     /// The position of this collider.
@@ -759,6 +774,7 @@ impl ColliderBuilder {
             friction: Self::default_friction(),
             restitution: 0.0,
             max_contact_force: Real::INFINITY,
+            max_contact_force_combine_rule: CoefficientCombineRule::Min,
             position: Pose::IDENTITY,
             is_sensor: false,
             user_data: 0,
@@ -1327,6 +1343,13 @@ impl ColliderBuilder {
         self
     }
 
+    /// Sets how the collider's `max_contact_force` combines with the other collider's; see
+    /// [`ColliderMaterial::max_contact_force_combine_rule`].
+    pub fn max_contact_force_combine_rule(mut self, rule: CoefficientCombineRule) -> Self {
+        self.max_contact_force_combine_rule = rule;
+        self
+    }
+
     /// Sets how friction coefficients are combined when two colliders touch.
     ///
     /// Options: Average, Min, Max, Multiply. Default is Average.
@@ -1506,6 +1529,7 @@ impl ColliderBuilder {
             friction_combine_rule: self.friction_combine_rule,
             restitution_combine_rule: self.restitution_combine_rule,
             max_contact_force: self.max_contact_force,
+            max_contact_force_combine_rule: self.max_contact_force_combine_rule,
         };
         let flags = ColliderFlags {
             collision_groups: self.collision_groups,

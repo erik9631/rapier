@@ -231,10 +231,14 @@ pub struct ColliderMaterial {
     /// The rule applied to combine the restitution coefficients of two colliders.
     pub restitution_combine_rule: CoefficientCombineRule,
     /// The largest force, in Newtons, a contact with this collider can push with along its
-    /// normal: a crushable object gives way instead of stopping whatever presses on it. Of two
-    /// colliders in contact, the weaker one's limit applies, split evenly over the contact's
-    /// points. Infinite (rigid) by default.
+    /// normal: a crushable object gives way instead of stopping whatever presses on it. The two
+    /// colliders' limits combine by [`Self::max_contact_force_combine_rule`] and the result is
+    /// split evenly over the contact's points. Infinite (rigid) by default.
     pub max_contact_force: Real,
+    /// The rule applied to combine the two colliders' `max_contact_force`. `Min` by default:
+    /// the weaker side gives way. `Max` on something that never gives way, like the ground,
+    /// makes every contact with it rigid.
+    pub max_contact_force_combine_rule: CoefficientCombineRule,
 }
 
 impl ColliderMaterial {
@@ -256,6 +260,7 @@ impl Default for ColliderMaterial {
             friction_combine_rule: CoefficientCombineRule::default(),
             restitution_combine_rule: CoefficientCombineRule::default(),
             max_contact_force: Real::INFINITY,
+            max_contact_force_combine_rule: CoefficientCombineRule::Min,
         }
     }
 }

@@ -368,11 +368,13 @@ pub(super) fn process_pair(
             co1.material.restitution_combine_rule,
             co2.material.restitution_combine_rule,
         );
-        // The weaker side gives way first.
-        let max_contact_force = co1
-            .material
-            .max_contact_force
-            .min(co2.material.max_contact_force);
+        // Usually the weaker side gives way first; a side that never gives way holds anything.
+        let max_contact_force = CoefficientCombineRule::combine(
+            co1.material.max_contact_force,
+            co2.material.max_contact_force,
+            co1.material.max_contact_force_combine_rule,
+            co2.material.max_contact_force_combine_rule,
+        );
 
         /*
          *
