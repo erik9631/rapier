@@ -4,6 +4,7 @@
 
 use super::global_split::SplitWorkspace;
 use crate::alloc_prelude::*;
+use crate::math::Real;
 use crate::dynamics::{
     MultibodyIndex, MultibodyJointSet, RigidBodyHandle, RigidBodySet, SoftBodyHandle, SoftBodySet,
 };
@@ -179,7 +180,7 @@ pub(crate) struct PersistentIslands {
     /// Stamped so the scan is O(active bodies), never O(total islands) — sleeping islands are
     /// never touched.
     #[cfg_attr(feature = "serde-serialize", serde(skip))]
-    sleep_scan: Vec<(u32, bool)>,
+    sleep_scan: Vec<(u32, u32, u32)>,
     #[cfg_attr(feature = "serde-serialize", serde(skip))]
     sleep_scan_touched: Vec<u32>,
     pub(super) sleep_scan_stamp: u32,
@@ -490,37 +491,46 @@ impl PersistentIslands {
         big
     }
 
-    /// Starts a new per-step sleep scan (see [`Self::observe_body_for_sleep`]).
+    /// Starts a new per-step sleep scan (see [`Self::observe_bodies_for_sleep`]).
     pub fn begin_sleep_scan(&mut self) {
         self.sleep_scan_stamp = self.sleep_scan_stamp.wrapping_add(1);
         // Island ids can exceed `islands.len()` (entry count): the id space is
         // `len + free` (every hole is in the free list).
         let id_space = self.islands.len() + self.free_islands.len();
         if self.sleep_scan.len() < id_space {
-            self.sleep_scan.resize(id_space, (0, false));
+            self.sleep_scan.resize(id_space, (0, 0, 0));
         }
         self.sleep_scan_touched.clear();
     }
 
-    /// Feeds one awake body's sleep eligibility into the scan.
+    /// Feeds awake bodies' sleep eligibility into the scan: of `seen` bodies of the island,
+    /// `eligible` are ready to sleep.
     #[inline]
-    pub fn observe_body_for_sleep(&mut self, island_id: u32, eligible: bool) {
+    pub fn observe_bodies_for_sleep(&mut self, island_id: u32, (eligible, seen): (u32, u32)) {
         let slot = &mut self.sleep_scan[island_id as usize];
         if slot.0 != self.sleep_scan_stamp {
-            *slot = (self.sleep_scan_stamp, eligible);
+            *slot = (self.sleep_scan_stamp, eligible, seen);
             self.sleep_scan_touched.push(island_id);
         } else {
-            slot.1 &= eligible;
+            slot.1 += eligible;
+            slot.2 += seen;
         }
     }
 
-    /// Ends the scan: returns islands whose every observed body is eligible and that pass the
-    /// split guard (an island that lost constraints must split before sleeping unless
-    /// single-body). Returned islands are NOT yet marked sleeping — the caller commits them.
-    pub fn finish_sleep_scan(&mut self) -> Vec<u32> {
+    /// Ends the scan: returns islands where at least `share` of the observed bodies are
+    /// eligible (all of them at `1.0`) and that pass the split guard (an island that lost
+    /// constraints must split before sleeping unless single-body). Returned islands are NOT yet
+    /// marked sleeping — the caller commits them.
+    pub fn finish_sleep_scan(&mut self, share: Real) -> Vec<u32> {
         let mut sleepable = Vec::new();
         for id in self.sleep_scan_touched.drain(..) {
-            if !self.sleep_scan[id as usize].1 {
+            let (_, eligible, seen) = self.sleep_scan[id as usize];
+            let ready = if share >= 1.0 {
+                eligible == seen
+            } else {
+                eligible as Real >= share * seen as Real
+            };
+            if !ready {
                 continue;
             }
             let Some(island) = self.islands.get(id as usize) else {

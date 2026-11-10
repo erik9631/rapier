@@ -250,6 +250,14 @@ pub struct IntegrationParameters {
     /// with your chosen units.
     pub length_unit: Real,
 
+    /// The share of an island's bodies that must be ready to sleep for the whole island to fall
+    /// asleep (default: `1.0`, every body).
+    ///
+    /// A pile of debris is one island, and a few of its bodies may never quite come to rest:
+    /// with every body required, the whole pile stays awake. Below `1.0`, an island sleeps once
+    /// this share of its bodies is ready; the few still creeping freeze with it.
+    pub island_sleep_share: Real,
+
     /// Settings shared by every soft body: tangle recovery, strained-constraint re-sweep, impact
     /// substeps, contact stiffening and FEM solver tuning (see [`SoftBodiesSettings`]).
     ///
@@ -428,6 +436,7 @@ impl Default for IntegrationParameters {
             friction_in_bias_pass: false,
             warmstart_joints: false,
             length_unit: 1.0,
+            island_sleep_share: 1.0,
             #[cfg(feature = "alloc")]
             soft_bodies: Default::default(),
             #[cfg(feature = "dim3")]

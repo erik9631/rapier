@@ -501,6 +501,7 @@ impl RprIntegrationParameters {
             static_contact_softness: self.staticContactSoftness.raw()?,
             warmstart_coefficient: nonnegative(self.warmstartCoefficient)?,
             length_unit: positive(self.lengthUnit)?,
+            island_sleep_share: 1.0,
             soft_bodies: self.softBodies.raw()?,
             normalized_allowed_linear_error: nonnegative(self.normalizedAllowedLinearError)?,
             normalized_max_corrective_velocity: nonnegative(self.normalizedMaxCorrectiveVelocity)?,

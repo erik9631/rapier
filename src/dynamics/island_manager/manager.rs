@@ -395,7 +395,8 @@ impl IslandManager {
         impulse_joints: &ImpulseJointSet,
         multibody_joints: &MultibodyJointSet,
         soft_bodies: &SoftBodySet,
-        sleep_observations: &[(u32, bool)],
+        sleep_observations: &[(u32, u32, u32)],
+        sleep_share: Real,
     ) {
         // First update after construction or deserialization: rebuild the persistent islands
         // from the current graphs, and wake any sleeping body stranded in a mixed island
@@ -423,18 +424,18 @@ impl IslandManager {
             }
         }
 
-        // Whole-island sleep decision: an island sleeps once *every* body has been
-        // sleep-eligible long enough; one that lost constraints must split first (unless
+        // Whole-island sleep decision: an island sleeps once `sleep_share` of its bodies
+        // (every one, by default) has been sleep-eligible long enough; one that lost constraints must split first (unless
         // single-body). Observations come from the pipeline's fused active-bodies traversal, so this never touches the body arena.
         let mut chunks: Vec<Vec<RigidBodyHandle>> = Vec::new();
         if !sleep_observations.is_empty() {
             self.persistent.begin_sleep_scan();
-            for (island_id, eligible) in sleep_observations {
+            for (island_id, eligible, seen) in sleep_observations {
                 self.persistent
-                    .observe_body_for_sleep(*island_id, *eligible);
+                    .observe_bodies_for_sleep(*island_id, (*eligible, *seen));
             }
 
-            let sleepable = self.persistent.finish_sleep_scan();
+            let sleepable = self.persistent.finish_sleep_scan(sleep_share);
             for id in sleepable {
                 self.persistent.mark_island_sleeping(id);
                 chunks.push(self.persistent.islands[id as usize].bodies.clone());
