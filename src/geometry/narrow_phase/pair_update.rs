@@ -731,7 +731,7 @@ pub(super) fn process_pair(
             // A pair without contacts has an (unknown) separation larger than
             // the prediction distance. Cap its recycle window by the
             // prediction distance so an incoming contact can't be missed.
-            let max_drift = if rigid.has_any_active_contact() {
+            let max_drift = if rigid.refresh_active_contacts() {
                 contact_recycle_distance
             } else {
                 contact_recycle_distance.min(prediction_distance)
@@ -752,7 +752,7 @@ pub(super) fn process_pair(
      * coloring and island updates all mutate shared state, and deferring keeps
      * the result independent of the update schedule).
      */
-    let has_any_active_contact = pair.has_any_active_contact();
+    let has_any_active_contact = pair.refresh_active_contacts();
 
     if has_any_active_contact != had_any_active_contact {
         let transition = (edge_id, rb_handle1, rb_handle2, has_any_active_contact);

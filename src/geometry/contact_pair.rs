@@ -271,6 +271,10 @@ pub struct RigidPairContacts {
     /// start/stop; `SOLVER_COLOR_UNCOLORED` inactive, `SOLVER_COLOR_OVERFLOW` no free color.
     #[cfg_attr(feature = "serde-serialize", serde(default = "default_solver_color"))]
     pub(crate) solver_color: u8,
+    /// Inline cache of [`Self::has_any_active_contact`] (`0` = uncomputed, `1` = false, `2` = true)
+    /// so graph queries avoid dereferencing heap manifold vectors.
+    #[cfg_attr(feature = "serde-serialize", serde(default))]
+    pub(crate) active_contacts_cache: u8,
     /// The body mask slots on which this pair's color bit is set (u32::MAX = none).
     #[cfg_attr(
         feature = "serde-serialize",
@@ -300,6 +304,7 @@ impl RigidPairContacts {
             solver_clusters: Vec::new(),
             solver_clusters_prev: Vec::new(),
             solver_color: SOLVER_COLOR_UNCOLORED,
+            active_contacts_cache: 1,
             solver_color_bodies: [u32::MAX; 2],
             workspace: None,
             recycle_state: None,
@@ -331,16 +336,34 @@ impl RigidPairContacts {
         self.manifolds.clear();
         self.solver_clusters.clear();
         self.solver_clusters_prev.clear();
+        self.active_contacts_cache = 1;
         self.workspace = None;
         self.recycle_state = None;
         self.soft = None;
     }
 
-    /// Is there any active contact among this side's solver manifolds?
-    pub fn has_any_active_contact(&self) -> bool {
-        self.solver_manifolds()
+    /// Recomputes and caches whether any solver manifold has active contacts.
+    #[inline]
+    pub(crate) fn refresh_active_contacts(&mut self) -> bool {
+        let active = self
+            .solver_manifolds()
             .iter()
-            .any(|m| !m.data.solver_contacts.is_empty())
+            .any(|m| !m.data.solver_contacts.is_empty());
+        self.active_contacts_cache = if active { 2 } else { 1 };
+        active
+    }
+
+    /// Is there any active contact among this side's solver manifolds?
+    #[inline]
+    pub fn has_any_active_contact(&self) -> bool {
+        match self.active_contacts_cache {
+            1 => false,
+            2 => true,
+            _ => self
+                .solver_manifolds()
+                .iter()
+                .any(|m| !m.data.solver_contacts.is_empty()),
+        }
     }
 }
 
@@ -516,9 +539,19 @@ impl ContactPair {
     }
 
     /// Is there any active contact in this contact pair?
+    #[inline]
     pub fn has_any_active_contact(&self) -> bool {
         match &self.contacts {
             PairContacts::Rigid(rigid) => rigid.has_any_active_contact(),
+            PairContacts::Soft { touching, .. } => *touching,
+        }
+    }
+
+    /// Recomputes and caches [`Self::has_any_active_contact`] after manifolds changed.
+    #[inline]
+    pub(crate) fn refresh_active_contacts(&mut self) -> bool {
+        match &mut self.contacts {
+            PairContacts::Rigid(rigid) => rigid.refresh_active_contacts(),
             PairContacts::Soft { touching, .. } => *touching,
         }
     }

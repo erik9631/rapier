@@ -54,59 +54,72 @@ struct IslandGraph<'a> {
     impulse_joints: &'a ImpulseJointSet,
     multibody_joints: &'a MultibodyJointSet,
     soft_bodies: &'a SoftBodySet,
+    has_impulse_joints: bool,
+    has_multibodies: bool,
+    has_soft_bodies: bool,
 }
 
 impl IslandGraph<'_> {
     /// The island of `handle`, if it is a member of one (fixed, disabled and
     /// removed bodies are not).
+    #[inline]
     fn island_of(&self, handle: RigidBodyHandle) -> Option<u32> {
         let id = self.bodies.get(handle)?.ids.island_id;
         (id != INVALID_ISLAND).then_some(id)
     }
 
     /// Whether `handle` is an island member (the multibody chain's own rule).
+    #[inline]
     fn is_member(&self, handle: RigidBodyHandle) -> bool {
         self.bodies
             .get(handle)
             .is_some_and(|rb| !rb.is_fixed() && rb.is_enabled())
     }
 
-    /// Calls `f` for every body of `island_id` linked to `body`. The hot path:
-    /// this is what the frontier expansion runs.
-    fn for_each_neighbor(
+    /// Calls `f` for every body of `island_id` linked to `body`, stopping early and returning
+    /// `true` as soon as `f` returns `true`. The hot path: this is what the frontier expansion
+    /// runs.
+    #[inline]
+    fn try_for_each_neighbor(
         &self,
         body: RigidBodyHandle,
         island_id: u32,
-        mut f: impl FnMut(RigidBodyHandle),
-    ) {
+        mut f: impl FnMut(RigidBodyHandle) -> bool,
+    ) -> bool {
         let Some(rb) = self.bodies.get(body) else {
-            return;
+            return false;
         };
 
-        let mut visit = |other: RigidBodyHandle| {
-            if other != body && self.island_of(other) == Some(island_id) {
-                f(other);
-            }
+        let mut visit = |other: RigidBodyHandle| -> bool {
+            other != body && self.island_of(other) == Some(island_id) && f(other)
         };
 
         for collider in rb.colliders() {
             for (_, other_co) in self.narrow_phase.touching_edges_with(*collider) {
                 if let Some(parent) = self.colliders.get(other_co).and_then(|c| c.parent()) {
-                    visit(parent);
+                    if visit(parent) {
+                        return true;
+                    }
                 }
             }
         }
 
-        for (body1, body2, _, joint) in self.impulse_joints.attached_joints(body) {
-            if joint.data.is_enabled() {
-                visit(if body1 == body { body2 } else { body1 });
+        if self.has_impulse_joints {
+            for (body1, body2, _, joint) in self.impulse_joints.attached_joints(body) {
+                if joint.data.is_enabled() && visit(if body1 == body { body2 } else { body1 }) {
+                    return true;
+                }
             }
         }
 
-        if let Some(link) = self.multibody_joints.rigid_body_link(body) {
-            if let Some(mb) = self.multibody_joints.get_multibody(link.multibody) {
-                for mb_link in mb.links() {
-                    visit(mb_link.rigid_body);
+        if self.has_multibodies {
+            if let Some(link) = self.multibody_joints.rigid_body_link(body) {
+                if let Some(mb) = self.multibody_joints.get_multibody(link.multibody) {
+                    for mb_link in mb.links() {
+                        if visit(mb_link.rigid_body) {
+                            return true;
+                        }
+                    }
                 }
             }
         }
@@ -114,21 +127,28 @@ impl IslandGraph<'_> {
         // Soft-body attachments: a soft body's root neighbors the bodies its particles are
         // attached to, and conversely; a cluster proxy neighbors its sibling proxies (the
         // proxy chain).
-        if let Some(sb) = rb.soft_body().and_then(|h| self.soft_bodies.get(h)) {
-            for attachment in sb.particle_attachments() {
-                visit(attachment.body);
+        if self.has_soft_bodies {
+            if let Some(sb) = rb.soft_body().and_then(|h| self.soft_bodies.get(h)) {
+                for attachment in sb.particle_attachments() {
+                    if visit(attachment.body) {
+                        return true;
+                    }
+                }
+                for (_, cluster) in sb.live_clusters() {
+                    if cluster.proxy() != body && visit(cluster.proxy()) {
+                        return true;
+                    }
+                }
             }
-            for (_, cluster) in sb.live_clusters() {
-                if cluster.proxy() != body {
-                    visit(cluster.proxy());
+            for (sb_handle, _) in self.soft_bodies.attached_to(body) {
+                if let Some(sb) = self.soft_bodies.get(*sb_handle) {
+                    if visit(sb.root_body()) {
+                        return true;
+                    }
                 }
             }
         }
-        for (sb_handle, _) in self.soft_bodies.attached_to(body) {
-            if let Some(sb) = self.soft_bodies.get(*sb_handle) {
-                visit(sb.root_body());
-            }
-        }
+        false
     }
 
     /// Calls `f` for every island link incident to `body` — including links whose far side is
@@ -145,25 +165,29 @@ impl IslandGraph<'_> {
             }
         }
 
-        for (_, _, handle, joint) in self.impulse_joints.attached_joints(body) {
-            if joint.data.is_enabled() {
-                f(IncidentLink::Joint(JointLinkKey::Impulse(handle)));
+        if self.has_impulse_joints {
+            for (_, _, handle, joint) in self.impulse_joints.attached_joints(body) {
+                if joint.data.is_enabled() {
+                    f(IncidentLink::Joint(JointLinkKey::Impulse(handle)));
+                }
             }
         }
 
         // The chain links are keyed by ordinal, not by body: one per *consecutive
         // pair of members*, exactly as `update_multibody_chain` numbers them. A
         // multibody moves as a whole, so emit all of them.
-        if let Some(link) = self.multibody_joints.rigid_body_link(body) {
-            let mb_id = link.multibody;
-            if let Some(mb) = self.multibody_joints.get_multibody(mb_id) {
-                let members = mb.links().filter(|l| self.is_member(l.rigid_body)).count();
-                let multibody = multibody_index_key(mb_id);
-                for ordinal in 0..members.saturating_sub(1) as u32 {
-                    f(IncidentLink::Joint(JointLinkKey::MultibodyChain {
-                        multibody,
-                        ordinal,
-                    }));
+        if self.has_multibodies {
+            if let Some(link) = self.multibody_joints.rigid_body_link(body) {
+                let mb_id = link.multibody;
+                if let Some(mb) = self.multibody_joints.get_multibody(mb_id) {
+                    let members = mb.links().filter(|l| self.is_member(l.rigid_body)).count();
+                    let multibody = multibody_index_key(mb_id);
+                    for ordinal in 0..members.saturating_sub(1) as u32 {
+                        f(IncidentLink::Joint(JointLinkKey::MultibodyChain {
+                            multibody,
+                            ordinal,
+                        }));
+                    }
                 }
             }
         }
@@ -171,32 +195,34 @@ impl IslandGraph<'_> {
         // Soft-body attachments (numbered as `update_soft_body_attachments` does): the root's
         // and, for a rigid body, those targeting it. A proxy also brings its soft body's whole
         // proxy chain (numbered as `update_soft_body_proxy_chain` does); proxies move together.
-        if let Some(sb_handle) = rb.soft_body() {
-            if let Some(sb) = self.soft_bodies.get(sb_handle) {
-                let soft_body = soft_body_key(sb_handle);
-                for ordinal in 0..sb.particle_attachments().len() as u32 {
-                    f(IncidentLink::Joint(JointLinkKey::SoftAttachment {
-                        soft_body,
-                        ordinal,
-                    }));
-                }
-                let members = sb
-                    .live_clusters()
-                    .filter(|(_, c)| self.is_member(c.proxy()))
-                    .count();
-                for ordinal in 0..members.saturating_sub(1) as u32 {
-                    f(IncidentLink::Joint(JointLinkKey::SoftProxyChain {
-                        soft_body,
-                        ordinal,
-                    }));
+        if self.has_soft_bodies {
+            if let Some(sb_handle) = rb.soft_body() {
+                if let Some(sb) = self.soft_bodies.get(sb_handle) {
+                    let soft_body = soft_body_key(sb_handle);
+                    for ordinal in 0..sb.particle_attachments().len() as u32 {
+                        f(IncidentLink::Joint(JointLinkKey::SoftAttachment {
+                            soft_body,
+                            ordinal,
+                        }));
+                    }
+                    let members = sb
+                        .live_clusters()
+                        .filter(|(_, c)| self.is_member(c.proxy()))
+                        .count();
+                    for ordinal in 0..members.saturating_sub(1) as u32 {
+                        f(IncidentLink::Joint(JointLinkKey::SoftProxyChain {
+                            soft_body,
+                            ordinal,
+                        }));
+                    }
                 }
             }
-        }
-        for (sb_handle, ordinal) in self.soft_bodies.attached_to(body) {
-            f(IncidentLink::Joint(JointLinkKey::SoftAttachment {
-                soft_body: soft_body_key(*sb_handle),
-                ordinal: *ordinal,
-            }));
+            for (sb_handle, ordinal) in self.soft_bodies.attached_to(body) {
+                f(IncidentLink::Joint(JointLinkKey::SoftAttachment {
+                    soft_body: soft_body_key(*sb_handle),
+                    ordinal: *ordinal,
+                }));
+            }
         }
     }
 }
@@ -232,6 +258,9 @@ impl PersistentIslands {
 
         let journal = core::mem::take(&mut self.removal_journal);
         let mut workspace = core::mem::take(&mut self.local_split);
+        let has_impulse_joints = !impulse_joints.is_empty();
+        let has_multibodies = multibody_joints.iter().next().is_some();
+        let has_soft_bodies = !soft_bodies.is_empty();
 
         for removal in &journal {
             let graph = IslandGraph {
@@ -241,6 +270,9 @@ impl PersistentIslands {
                 impulse_joints,
                 multibody_joints,
                 soft_bodies,
+                has_impulse_joints,
+                has_multibodies,
+                has_soft_bodies,
             };
 
             // Re-derive the endpoints' islands: an earlier removal of this batch
@@ -281,6 +313,9 @@ impl PersistentIslands {
                         return true;
                     }
                     let sq_linvel = rb.vels.linvel.length_squared();
+                    if sq_linvel > lin_threshold * lin_threshold {
+                        return true;
+                    }
                     let sq_angvel = rb.vels.angvel.gdot(rb.vels.angvel);
                     let max_point_vel =
                         sq_linvel.sqrt() + sq_angvel.sqrt() * rb.mprops.max_extent();
@@ -407,7 +442,7 @@ fn search(
     workspace.stamp = workspace.stamp.wrapping_add(1);
     if workspace.stamp == 0 {
         // Wrapped: a zeroed (never-visited) entry would alias stamp 0.
-        workspace.visited.clear();
+        workspace.visited.fill((0, 0));
         workspace.stamp = 1;
     }
     let stamp = workspace.stamp;
@@ -432,19 +467,19 @@ fn search(
                 return Verdict::Detached(side);
             };
 
-            let mut met = false;
-            graph.for_each_neighbor(body, island_id, |neighbor| {
+            let met = graph.try_for_each_neighbor(body, island_id, |neighbor| {
                 let (index, _) = neighbor.into_raw_parts();
                 match workspace.visited.get(index as usize) {
                     Some(&(s, seen_side)) if s == stamp => {
                         // Reaching a body the *other* search already owns means the
                         // two endpoints are still connected through it.
-                        met |= seen_side != side as u8;
+                        seen_side != side as u8
                     }
                     _ => {
                         mark(workspace, neighbor, stamp, side as u8);
                         workspace.frontier[side].push(neighbor);
                         workspace.reached[side].push(neighbor);
+                        false
                     }
                 }
             });
