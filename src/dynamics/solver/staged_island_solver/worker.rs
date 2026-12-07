@@ -6,20 +6,22 @@ use core::sync::atomic::Ordering;
 
 #[cfg(feature = "dim3")]
 use crate::dynamics::rigid_body::gyroscopic_corrected_angvel;
-use crate::dynamics::solver::JointConstraintsSet;
 use crate::dynamics::solver::contact_constraint::ContactWithCoulombFrictionBuilder;
 #[cfg(feature = "dim3")]
-use crate::dynamics::solver::contact_constraint::ContactWithTwistFrictionBuilder;
+use crate::dynamics::solver::contact_constraint::{
+    ContactWithTwistFrictionBuilder, TwistUpdateScalars,
+};
 use crate::dynamics::solver::joint_constraint::GenericJointConstraintBuilder;
 use crate::dynamics::solver::solver_body::SOLVER_BODY_ALLOW_FAST_ROTATION;
 use crate::dynamics::solver::solver_contact_graph::ContactRef;
+use crate::dynamics::solver::JointConstraintsSet;
 use crate::dynamics::{JointGraphEdge, RigidBodyType, RigidBodyVelocity};
 use crate::geometry::ContactManifold;
 use crate::math::Real;
 use parry::math::SIMD_WIDTH;
 
 use super::solve::solve_pass;
-use super::{BODY_BATCH, SharedCtx, chunk_at, stage_batch};
+use super::{chunk_at, stage_batch, SharedCtx, BODY_BATCH};
 
 /// Per-full-step angular rotation cap (0.25π ≈ 45°): bodies without
 /// `allow_fast_rotation` get their angular velocity clamped each substep so the full-step
@@ -370,6 +372,8 @@ pub(super) unsafe fn run_worker(ctx: &SharedCtx, worker_id: usize) {
                     all_updates.clone()
                 };
                 let stage_work = update_domain.len() + 1;
+                #[cfg(feature = "dim3")]
+                let twist_scalars = TwistUpdateScalars::new(&params, solved_dt);
                 let mut done = 0;
                 while let Some(claimed) = sync.claim(
                     stage,
@@ -430,7 +434,7 @@ pub(super) unsafe fn run_worker(ctx: &SharedCtx, worker_id: usize) {
                         #[cfg(feature = "dim3")]
                         if ctx.use_twist {
                             let builder = unsafe { &*ctx.twist_builders.add(chunk_id) };
-                            builder.update(params, solved_dt, solver_bodies, multibodies, unsafe {
+                            builder.update(&twist_scalars, solver_bodies, unsafe {
                                 &mut *ctx.twist_constraints.add(chunk_id)
                             });
                         }
@@ -507,6 +511,8 @@ pub(super) unsafe fn run_worker(ctx: &SharedCtx, worker_id: usize) {
              */
             if params.warmstart_coefficient != 0.0 {
                 let multibodies = unsafe { &*ctx.multibodies };
+                #[cfg(feature = "dim3")]
+                let twist_scalars = TwistUpdateScalars::new(&params, solved_dt);
                 for (_, color) in &ctx.color_ranges[group.colors.clone()] {
                     let mut done = 0;
                     while let Some(claimed) = sync.claim(
@@ -526,13 +532,7 @@ pub(super) unsafe fn run_worker(ctx: &SharedCtx, worker_id: usize) {
                                 let builder = unsafe { &*ctx.twist_builders.add(chunk_id) };
                                 let constraint =
                                     unsafe { &mut *ctx.twist_constraints.add(chunk_id) };
-                                builder.update(
-                                    params,
-                                    solved_dt,
-                                    solver_bodies,
-                                    multibodies,
-                                    constraint,
-                                );
+                                builder.update(&twist_scalars, solver_bodies, constraint);
                                 constraint.warmstart(solver_bodies);
                             }
                             if !ctx.use_twist {
@@ -566,13 +566,7 @@ pub(super) unsafe fn run_worker(ctx: &SharedCtx, worker_id: usize) {
                         if ctx.use_twist {
                             let builder = unsafe { &*ctx.twist_builders.add(chunk_id) };
                             let constraint = unsafe { &mut *ctx.twist_constraints.add(chunk_id) };
-                            builder.update(
-                                params,
-                                solved_dt,
-                                solver_bodies,
-                                multibodies,
-                                constraint,
-                            );
+                            builder.update(&twist_scalars, solver_bodies, constraint);
                             constraint.warmstart(solver_bodies);
                         }
                         if !ctx.use_twist {

@@ -1,7 +1,7 @@
 use crate::dynamics::solver::SolverVel;
-use crate::math::{DIM, TangentImpulse};
+use crate::math::{TangentImpulse, DIM};
 #[cfg(feature = "dim3")]
-use crate::utils::{AngularInertiaOps, CrossProduct};
+use crate::utils::CrossProduct;
 use crate::utils::{ComponentMul, DotProduct, ScalarType};
 #[cfg(feature = "block-solver")]
 use na::Vector2;
@@ -316,6 +316,33 @@ impl<N: ScalarType> ContactConstraintNormalPart<N> {
         [k12, block_flag]: [N; 2],
         cfm_factor: Vector2<N>,
     ) -> Vector2<N> {
+        let k11 = crate::utils::simd_inv(r_a);
+        let k22 = crate::utils::simd_inv(r_b);
+        Self::solve_mlcp_two_constraints_precomputed::<false>(
+            dvel,
+            degraded_dvel_a,
+            prev_impulse,
+            r_a,
+            r_b,
+            [k11, k22],
+            [k12, block_flag],
+            cfm_factor,
+        )
+    }
+
+    #[cfg(feature = "block-solver")]
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn solve_mlcp_two_constraints_precomputed<const WO_BIAS: bool>(
+        dvel: Vector2<N>,
+        degraded_dvel_a: N,
+        prev_impulse: Vector2<N>,
+        r_a: N,
+        r_b: N,
+        [k11, k22]: [N; 2],
+        [k12, block_flag]: [N; 2],
+        cfm_factor: Vector2<N>,
+    ) -> Vector2<N> {
         let zero = N::zero();
 
         // Compliant 2x2 LCP (exact coupled generalization of the per-point soft step):
@@ -323,13 +350,17 @@ impl<N: ScalarType> ContactConstraintNormalPart<N> {
         let _disable_fe_except =
             crate::utils::DisableFloatingPointExceptionsFlags::disable_floating_point_exceptions();
 
-        let k11 = crate::utils::simd_inv(r_a);
-        let k22 = crate::utils::simd_inv(r_b);
         let b1 = dvel.x - k11 * prev_impulse.x - k12 * prev_impulse.y;
         let b2 = dvel.y - k12 * prev_impulse.x - k22 * prev_impulse.y;
 
-        let kp11 = k11 * crate::utils::simd_inv(cfm_factor.x);
-        let kp22 = k22 * crate::utils::simd_inv(cfm_factor.y);
+        let (kp11, kp22) = if WO_BIAS {
+            (k11, k22)
+        } else {
+            (
+                k11 * crate::utils::simd_inv(cfm_factor.x),
+                k22 * crate::utils::simd_inv(cfm_factor.y),
+            )
+        };
         let det = kp11 * kp22 - k12 * k12;
         let inv_det = crate::utils::simd_inv(det);
 
@@ -364,12 +395,16 @@ impl<N: ScalarType> ContactConstraintNormalPart<N> {
         // as the feature-off build does, with `k12` propagating the first solve's velocity change.
         // Use `degraded_dvel_a` rather than `dvel.x` so that this case matches the non-mlcp
         // solve exactly.
-        // TODO: measure if using `degraded_dvel_a` instead of `dvel.x` has any performance
-        //       impact.
-        let degraded_a = cfm_factor.x * (prev_impulse.x - r_a * degraded_dvel_a).simd_max(zero);
-        let degraded_b = cfm_factor.y
-            * (prev_impulse.y - r_b * (dvel.y + k12 * (degraded_a - prev_impulse.x)))
-                .simd_max(zero);
+        let (degraded_a, degraded_b) = if WO_BIAS {
+            let da = (prev_impulse.x - r_a * degraded_dvel_a).simd_max(zero);
+            let db = (prev_impulse.y - r_b * (dvel.y + k12 * (da - prev_impulse.x))).simd_max(zero);
+            (da, db)
+        } else {
+            let da = cfm_factor.x * (prev_impulse.x - r_a * degraded_dvel_a).simd_max(zero);
+            let db = cfm_factor.y
+                * (prev_impulse.y - r_b * (dvel.y + k12 * (da - prev_impulse.x))).simd_max(zero);
+            (da, db)
+        };
         let degraded = Vector2::new(degraded_a, degraded_b);
         let use_block = block_flag.simd_gt(N::splat(0.5));
         block_result.select(use_block, degraded)
@@ -447,7 +482,6 @@ pub(crate) struct ContactConstraintNormalPartSlim<N: ScalarType> {
     /// Equals to `ii2 * torque_dir2`.
     pub ii_torque_dir2: N::AngVector,
     pub rhs: N,
-    pub rhs_wo_bias: N,
     pub impulse: N,
     pub impulse_accumulator: N,
     pub r: N,
@@ -458,8 +492,8 @@ pub(crate) struct ContactConstraintNormalPartSlim<N: ScalarType> {
     /// The most impulse this point may push with in one substep: its share of the manifold's
     /// `max_contact_force`, times the substep. Infinite for rigid contacts.
     pub max_impulse: N,
-    /// See [`ContactConstraintNormalPart::r_mat_elts`]: the 2×2 block-solve
-    /// elements coupling this point with its pair partner.
+    /// Even constraints hold `[k12, block_flag]`; odd constraints hold `[k11, k22]` precomputed at
+    /// `generate` time so `solve_pair` needs no per-pass `simd_inv(r_a)` / `simd_inv(r_b)`.
     #[cfg(feature = "block-solver")]
     pub r_mat_elts: [N; 2],
 }
@@ -479,25 +513,24 @@ where
     #[inline]
     pub fn warmstart(
         &mut self,
-        dir1: &N::Vector,
-        im1: &N::Vector,
-        im2: &N::Vector,
+        im1_dir1: &N::Vector,
+        im2_dir1: &N::Vector,
         solver_vel1: &mut SolverVel<N>,
         solver_vel2: &mut SolverVel<N>,
     ) {
-        solver_vel1.linear += dir1.component_mul(im1) * self.impulse;
+        solver_vel1.linear += *im1_dir1 * self.impulse;
         solver_vel1.angular += self.ii_torque_dir1 * self.impulse;
 
-        solver_vel2.linear += dir1.component_mul(im2) * -self.impulse;
+        solver_vel2.linear += *im2_dir1 * -self.impulse;
         solver_vel2.angular += self.ii_torque_dir2 * self.impulse;
     }
 
     #[inline]
-    pub fn solve(
+    pub fn solve<const WO_BIAS: bool>(
         &mut self,
         dir1: &N::Vector,
-        im1: &N::Vector,
-        im2: &N::Vector,
+        im1_dir1: &N::Vector,
+        im2_dir1: &N::Vector,
         solver_vel1: &mut SolverVel<N>,
         solver_vel2: &mut SolverVel<N>,
     ) where
@@ -507,15 +540,20 @@ where
             - dir1.gdot(solver_vel2.linear)
             + self.torque_dir2.gdot(solver_vel2.angular)
             + self.rhs;
-        let new_impulse = (self.cfm_factor * (self.impulse - self.r * dvel).simd_max(N::zero()))
-            .simd_min(self.max_impulse);
+        let unclamped = (self.impulse - self.r * dvel).simd_max(N::zero());
+        let scaled = if WO_BIAS {
+            unclamped
+        } else {
+            self.cfm_factor * unclamped
+        };
+        let new_impulse = scaled.simd_min(self.max_impulse);
         let dlambda = new_impulse - self.impulse;
         self.impulse = new_impulse;
 
-        solver_vel1.linear += dir1.component_mul(im1) * dlambda;
+        solver_vel1.linear += *im1_dir1 * dlambda;
         solver_vel1.angular += self.ii_torque_dir1 * dlambda;
 
-        solver_vel2.linear += dir1.component_mul(im2) * -dlambda;
+        solver_vel2.linear += *im2_dir1 * -dlambda;
         solver_vel2.angular += self.ii_torque_dir2 * dlambda;
     }
 
@@ -557,12 +595,12 @@ where
     #[cfg(feature = "block-solver")]
     #[inline]
     #[allow(clippy::too_many_arguments)]
-    pub fn solve_pair(
+    pub fn solve_pair<const WO_BIAS: bool>(
         constraint_a: &mut Self,
         constraint_b: &mut Self,
         dir1: &N::Vector,
-        im1: &N::Vector,
-        im2: &N::Vector,
+        im1_dir1: &N::Vector,
+        im2_dir1: &N::Vector,
         solver_vel1: &mut SolverVel<N>,
         solver_vel2: &mut SolverVel<N>,
     ) where
@@ -592,15 +630,22 @@ where
         let degraded_dvel_a = dvel_lin1 + ang_a1 - dvel_lin2 + ang_a2 + constraint_a.rhs;
 
         let prev_impulse = Vector2::new(constraint_a.impulse, constraint_b.impulse);
-        let new_impulse = ContactConstraintNormalPart::<N>::solve_mlcp_two_constraints(
-            Vector2::new(dvel_a, dvel_b),
-            degraded_dvel_a,
-            prev_impulse,
-            constraint_a.r,
-            constraint_b.r,
-            constraint_a.r_mat_elts,
-            Vector2::new(constraint_a.cfm_factor, constraint_b.cfm_factor),
-        );
+        let cfm = if WO_BIAS {
+            Vector2::new(N::splat(1.0), N::splat(1.0))
+        } else {
+            Vector2::new(constraint_a.cfm_factor, constraint_b.cfm_factor)
+        };
+        let new_impulse =
+            ContactConstraintNormalPart::<N>::solve_mlcp_two_constraints_precomputed::<WO_BIAS>(
+                Vector2::new(dvel_a, dvel_b),
+                degraded_dvel_a,
+                prev_impulse,
+                constraint_a.r,
+                constraint_b.r,
+                constraint_b.r_mat_elts,
+                constraint_a.r_mat_elts,
+                cfm,
+            );
         // The block solve knows no upper bound: a point past its limit is projected back to it.
         let new_impulse = Vector2::new(
             new_impulse.x.simd_min(constraint_a.max_impulse),
@@ -612,9 +657,9 @@ where
         constraint_a.impulse = new_impulse.x;
         constraint_b.impulse = new_impulse.y;
 
-        solver_vel1.linear += dir1.component_mul(im1) * (dlambda.x + dlambda.y);
+        solver_vel1.linear += *im1_dir1 * (dlambda.x + dlambda.y);
         solver_vel1.angular += ii_torque_dir1_a * dlambda.x + ii_torque_dir1_b * dlambda.y;
-        solver_vel2.linear += dir1.component_mul(im2) * (-dlambda.x - dlambda.y);
+        solver_vel2.linear += *im2_dir1 * (-dlambda.x - dlambda.y);
         solver_vel2.angular += ii_torque_dir2_a * dlambda.x + ii_torque_dir2_b * dlambda.y;
     }
 }
@@ -622,10 +667,6 @@ where
 #[cfg(feature = "dim3")]
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct ContactConstraintTangentPartSlim<N: ScalarType> {
-    /// World-space lever arm of the friction center wrt the first body's center of mass.
-    pub dp1: N::Vector,
-    /// World-space lever arm of the friction center wrt the second body's center of mass.
-    pub dp2: N::Vector,
     /// Angular jacobians wrt the first body (one per tangent), cached at build time.
     pub torque_dir1: [N::AngVector; 2],
     /// Angular jacobians wrt the second body (one per tangent), cached at build time.
@@ -638,7 +679,8 @@ pub(crate) struct ContactConstraintTangentPartSlim<N: ScalarType> {
     pub rhs_wo_bias: [N; 2],
     pub impulse: na::Vector2<N>,
     pub impulse_accumulator: na::Vector2<N>,
-    pub r: [N; 3],
+    /// `[k11, k22, k12, inv_det]`, all step-constant and precomputed in `generate`.
+    pub r: [N; 4],
 }
 
 #[cfg(feature = "dim3")]
@@ -699,10 +741,7 @@ where
 
         // Exact coupled 2×2 solve — see `ContactConstraintTangentPart::solve`
         // for why the directional approximation must not be used here.
-        let k11 = self.r[0];
-        let k22 = self.r[1];
-        let k12 = self.r[2] * N::splat(0.5);
-        let inv_det = crate::utils::simd_inv(k11 * k22 - k12 * k12);
+        let [k11, k22, k12, inv_det] = self.r;
         let delta_impulse = na::vector![
             (k22 * dvel_0 - k12 * dvel_1) * inv_det,
             (k11 * dvel_1 - k12 * dvel_0) * inv_det
@@ -731,6 +770,8 @@ where
 #[cfg(feature = "dim3")]
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct ContactConstraintTwistPartSlim<N: ScalarType> {
+    pub ii_twist_dir1: N::AngVector,
+    pub ii_twist_dir2: N::AngVector,
     pub rhs: N,
     pub impulse: N,
     pub impulse_accumulator: N,
@@ -740,41 +781,27 @@ pub(crate) struct ContactConstraintTwistPartSlim<N: ScalarType> {
 #[cfg(feature = "dim3")]
 impl<N: ScalarType> ContactConstraintTwistPartSlim<N> {
     #[inline]
-    pub fn warmstart(
-        &mut self,
-        twist_dir1: &N::AngVector,
-        ii1: &N::AngInertia,
-        ii2: &N::AngInertia,
-        solver_vel1: &mut SolverVel<N>,
-        solver_vel2: &mut SolverVel<N>,
-    ) {
-        let ii_twist_dir1 = ii1.transform_vector(*twist_dir1);
-        let ii_twist_dir2 = ii2.transform_vector(*twist_dir1);
-        solver_vel1.angular += ii_twist_dir1 * self.impulse;
-        solver_vel2.angular -= ii_twist_dir2 * self.impulse;
+    pub fn warmstart(&mut self, solver_vel1: &mut SolverVel<N>, solver_vel2: &mut SolverVel<N>) {
+        solver_vel1.angular += self.ii_twist_dir1 * self.impulse;
+        solver_vel2.angular -= self.ii_twist_dir2 * self.impulse;
     }
 
     #[inline]
     pub fn solve(
         &mut self,
         twist_dir1: &N::AngVector,
-        ii1: &N::AngInertia,
-        ii2: &N::AngInertia,
         limit: N,
         solver_vel1: &mut SolverVel<N>,
         solver_vel2: &mut SolverVel<N>,
     ) where
         N::AngVector: DotProduct<N::AngVector, Result = N>,
     {
-        let ii_twist_dir1 = ii1.transform_vector(*twist_dir1);
-        let ii_twist_dir2 = ii2.transform_vector(*twist_dir1);
-
         let dvel = twist_dir1.gdot(solver_vel1.angular - solver_vel2.angular) + self.rhs;
         let new_impulse = (self.impulse - self.r * dvel).simd_clamp(-limit, limit);
         let dlambda = new_impulse - self.impulse;
         self.impulse = new_impulse;
-        solver_vel1.angular += ii_twist_dir1 * dlambda;
-        solver_vel2.angular -= ii_twist_dir2 * dlambda;
+        solver_vel1.angular += self.ii_twist_dir1 * dlambda;
+        solver_vel2.angular -= self.ii_twist_dir2 * dlambda;
     }
 }
 

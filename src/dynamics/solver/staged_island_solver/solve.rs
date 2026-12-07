@@ -2,11 +2,12 @@
 //! soft-body colors/shape constraints/serial constraints, contact colors, then the worker-0 contact
 //! overflow (all completion-gated stages).
 
-use crate::dynamics::IntegrationParameters;
 use crate::dynamics::solver::JointConstraintsSet;
-use crate::math::Real;
+use crate::dynamics::IntegrationParameters;
+use crate::math::{Real, SimdReal};
+use simba::simd::SimdValue;
 
-use super::{SharedCtx, stage_batch};
+use super::{stage_batch, SharedCtx};
 
 /// One solve pass: joints (colored, then overflow + generic on worker 0), soft-body rows, then
 /// contact colors (parallel); returns the updated stage ordinal. `soft_update` updates the soft
@@ -134,6 +135,8 @@ pub(super) unsafe fn solve_pass(
             c.solve(&mut vs.solver_bodies);
         }
     };
+    let inv_dt_simd = SimdReal::splat(params.inv_dt());
+    let solved_dt_simd = SimdReal::splat(solved_dt);
     let solve_chunk = |chunk_id: usize| {
         // SAFETY: same argument as `solve_joint`.
         let solver_bodies = unsafe { &mut (*ctx.velocity_solver).solver_bodies };
@@ -145,9 +148,9 @@ pub(super) unsafe fn solve_pass(
                 // from the current poses (reusing pre-integration separations
                 // destabilizes stack rocking).
                 let builder = unsafe { &*ctx.twist_builders.add(chunk_id) };
-                builder.update_rhs_wo_bias(params, solved_dt, solver_bodies, c);
+                builder.update_rhs_wo_bias(inv_dt_simd, solved_dt_simd, solver_bodies, c);
             }
-            c.solve(solver_bodies, true, solve_friction);
+            c.solve(solver_bodies, true, solve_friction, wo_bias);
         }
         if !ctx.use_twist {
             let c = unsafe { &mut *ctx.coulomb_constraints.add(chunk_id) };
