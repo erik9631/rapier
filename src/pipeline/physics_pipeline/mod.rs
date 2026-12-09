@@ -64,10 +64,11 @@ pub struct PhysicsPipeline {
     /// Workspace buffer holding the active body handles (parallel body update).
     #[cfg(feature = "parallel")]
     active_body_handles: Vec<crate::dynamics::RigidBodyHandle>,
-    /// Workspace: per-active-body sleep observations `(persistent island id, eligible)`,
+    /// Workspace: per-active-body sleep observations `(persistent island id, eligible, seen,
+    /// faster than the straggler speed)`,
     /// run-length compressed by the fused traversal, consumed by `IslandManager::
     /// update_islands`'s whole-island sleep decision — which never re-touches the body arena.
-    sleep_observations: Vec<(u32, u32, u32)>,
+    sleep_observations: Vec<(u32, u32, u32, u32)>,
     /// The single, unified solver: the awake island is solved by its colored,
     /// staged workers. On a non-parallel (or wasm) build it runs with one worker
     /// inline on the calling thread.

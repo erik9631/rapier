@@ -17,7 +17,7 @@ use super::PhysicsPipeline;
 /// asked for extra solver iterations, its best island-split bid (score, island id), and its
 /// sleep observations.
 #[cfg(feature = "parallel")]
-type BodyUpdateChunkResult = (bool, Option<(Real, u32)>, Vec<(u32, u32, u32)>);
+type BodyUpdateChunkResult = (bool, Option<(Real, u32)>, Vec<(u32, u32, u32, u32)>);
 
 /// The narrow-phase's per-body solver-color-mask slice, type-erased (the pointer is held as a
 /// `usize`) so it stays holdable across the exclusive narrow-phase borrow of the solver scope.
@@ -210,19 +210,30 @@ impl PhysicsPipeline {
         }
         // Sleep observation for the whole-island decision, run-length
         // compressed: consecutive bodies of the same island fold into one
-        // `(island id, bodies eligible, bodies seen)` entry.
-        let observe = |rb: &crate::dynamics::RigidBody, out: &mut Vec<(u32, u32, u32)>| {
+        // `(island id, bodies eligible, bodies seen, bodies moving)` entry.
+        let straggler_speed = integration_parameters.island_sleep_straggler_speed;
+        let observe = |rb: &crate::dynamics::RigidBody, out: &mut Vec<(u32, u32, u32, u32)>| {
             let island_id = rb.ids.island_id;
             if island_id == crate::dynamics::INVALID_ISLAND {
                 return;
             }
             let eligible = u32::from(rb.activation.is_eligible_for_sleep());
+            // Faster than a straggler: the fastest point of the body, roughly.
+            #[cfg(feature = "dim2")]
+            let spin = rb.vels.angvel.abs();
+            #[cfg(feature = "dim3")]
+            let spin = rb.vels.angvel.length();
+            let moving = u32::from(
+                straggler_speed < Real::MAX
+                    && rb.vels.linvel.length() + spin * rb.mprops.max_extent() > straggler_speed,
+            );
             match out.last_mut() {
-                Some((last_id, last_eligible, last_seen)) if *last_id == island_id => {
+                Some((last_id, last_eligible, last_seen, last_moving)) if *last_id == island_id => {
                     *last_eligible += eligible;
                     *last_seen += 1;
+                    *last_moving += moving;
                 }
-                _ => out.push((island_id, eligible, 1)),
+                _ => out.push((island_id, eligible, 1, moving)),
             }
         };
         let bid = |rb: &crate::dynamics::RigidBody,

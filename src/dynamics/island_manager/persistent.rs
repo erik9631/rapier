@@ -180,7 +180,7 @@ pub(crate) struct PersistentIslands {
     /// Stamped so the scan is O(active bodies), never O(total islands) — sleeping islands are
     /// never touched.
     #[cfg_attr(feature = "serde-serialize", serde(skip))]
-    sleep_scan: Vec<(u32, u32, u32)>,
+    sleep_scan: Vec<(u32, u32, u32, u32)>,
     #[cfg_attr(feature = "serde-serialize", serde(skip))]
     sleep_scan_touched: Vec<u32>,
     pub(super) sleep_scan_stamp: u32,
@@ -498,37 +498,43 @@ impl PersistentIslands {
         // `len + free` (every hole is in the free list).
         let id_space = self.islands.len() + self.free_islands.len();
         if self.sleep_scan.len() < id_space {
-            self.sleep_scan.resize(id_space, (0, 0, 0));
+            self.sleep_scan.resize(id_space, (0, 0, 0, 0));
         }
         self.sleep_scan_touched.clear();
     }
 
     /// Feeds awake bodies' sleep eligibility into the scan: of `seen` bodies of the island,
-    /// `eligible` are ready to sleep.
+    /// `eligible` are ready to sleep and `moving` move faster than the straggler speed.
     #[inline]
-    pub fn observe_bodies_for_sleep(&mut self, island_id: u32, (eligible, seen): (u32, u32)) {
+    pub fn observe_bodies_for_sleep(
+        &mut self,
+        island_id: u32,
+        (eligible, seen, moving): (u32, u32, u32),
+    ) {
         let slot = &mut self.sleep_scan[island_id as usize];
         if slot.0 != self.sleep_scan_stamp {
-            *slot = (self.sleep_scan_stamp, eligible, seen);
+            *slot = (self.sleep_scan_stamp, eligible, seen, moving);
             self.sleep_scan_touched.push(island_id);
         } else {
             slot.1 += eligible;
             slot.2 += seen;
+            slot.3 += moving;
         }
     }
 
     /// Ends the scan: returns islands where at least `share` of the observed bodies are
-    /// eligible (all of them at `1.0`) and that pass the split guard (an island that lost
+    /// eligible (all of them at `1.0`), none of them moving faster than the straggler speed
+    /// below `1.0`, and that pass the split guard (an island that lost
     /// constraints must split before sleeping unless single-body). Returned islands are NOT yet
     /// marked sleeping — the caller commits them.
     pub fn finish_sleep_scan(&mut self, share: Real) -> Vec<u32> {
         let mut sleepable = Vec::new();
         for id in self.sleep_scan_touched.drain(..) {
-            let (_, eligible, seen) = self.sleep_scan[id as usize];
+            let (_, eligible, seen, moving) = self.sleep_scan[id as usize];
             let ready = if share >= 1.0 {
                 eligible == seen
             } else {
-                eligible as Real >= share * seen as Real
+                eligible as Real >= share * seen as Real && moving == 0
             };
             if !ready {
                 continue;

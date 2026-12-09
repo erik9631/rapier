@@ -738,3 +738,86 @@ fn contact_force_events_follow_runtime_active_events_flips() {
     }
     assert_eq!(events.0.load(Ordering::Relaxed), after_enable);
 }
+
+/// A heavy box rests on the ground and a wheel on an axle on top of it spins freely: one island,
+/// half of it ready to sleep. With `island_sleep_share` 0.5 and no straggler speed the island
+/// sleeps and freezes the wheel mid-spin; with a straggler speed below the wheel's, it stays
+/// awake and the wheel keeps spinning.
+#[test]
+#[cfg(feature = "dim3")]
+fn an_island_with_a_moving_body_stays_awake_under_the_straggler_speed() {
+    let wheel_asleep = |straggler_speed: crate::math::Real| {
+        let mut colliders = ColliderSet::new();
+        let mut impulse_joints = ImpulseJointSet::new();
+        let mut multibody_joints = MultibodyJointSet::new();
+        let mut soft_bodies = SoftBodySet::new();
+        let mut pipeline = PhysicsPipeline::new();
+        let mut bf = BroadPhaseBvh::new();
+        let mut nf = NarrowPhase::new();
+        let mut islands = IslandManager::new();
+        let mut bodies = RigidBodySet::new();
+
+        let ground = bodies.insert(RigidBodyBuilder::fixed().build());
+        colliders.insert_with_parent(
+            ColliderBuilder::cuboid(10.0, 0.5, 10.0)
+                .translation(Vector::new(0.0, -0.5, 0.0))
+                .build(),
+            ground,
+            &mut bodies,
+        );
+        let base = bodies.insert(
+            RigidBodyBuilder::dynamic()
+                .translation(Vector::new(0.0, 0.5, 0.0))
+                .build(),
+        );
+        colliders.insert_with_parent(
+            ColliderBuilder::cuboid(1.0, 0.5, 1.0).density(1000.0).build(),
+            base,
+            &mut bodies,
+        );
+        // Spinning about its axle at 10 rad/s, its rim at 5 m/s, touching nothing.
+        let wheel = bodies.insert(
+            RigidBodyBuilder::dynamic()
+                .translation(Vector::new(0.0, 2.0, 0.0))
+                .angvel(Vector::new(0.0, 0.0, 10.0))
+                .build(),
+        );
+        colliders.insert_with_parent(ColliderBuilder::ball(0.5).build(), wheel, &mut bodies);
+        impulse_joints.insert(
+            base,
+            wheel,
+            RevoluteJointBuilder::new(Vector::Z)
+                .local_anchor1(Vector::new(0.0, 1.5, 0.0))
+                .local_anchor2(Vector::new(0.0, 0.0, 0.0)),
+            true,
+        );
+
+        let parameters = IntegrationParameters {
+            island_sleep_share: 0.5,
+            island_sleep_straggler_speed: straggler_speed,
+            ..Default::default()
+        };
+        for _ in 0..300 {
+            pipeline.step(
+                Vector::Y * -9.81,
+                &parameters,
+                &mut islands,
+                &mut bf,
+                &mut nf,
+                &mut bodies,
+                &mut colliders,
+                &mut impulse_joints,
+                &mut multibody_joints,
+                &mut soft_bodies,
+                &mut CCDSolver::new(),
+                &(),
+                &(),
+            );
+        }
+        (bodies[wheel].is_sleeping(), bodies[wheel].angvel().length())
+    };
+    let (asleep, spin) = wheel_asleep(crate::math::Real::MAX);
+    assert!(asleep, "the wheel kept spinning at {spin}");
+    let (asleep, spin) = wheel_asleep(0.5);
+    assert!(!asleep && spin > 9.0, "asleep {asleep}, spinning at {spin}");
+}

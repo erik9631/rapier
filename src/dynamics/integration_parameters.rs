@@ -258,6 +258,15 @@ pub struct IntegrationParameters {
     /// this share of its bodies is ready; the few still creeping freeze with it.
     pub island_sleep_share: Real,
 
+    /// The fastest an island's bodies may move for it to fall asleep below
+    /// [`Self::island_sleep_share`] (default: `Real::MAX`, no limit): a body's linear speed plus
+    /// its angular speed times its extent, in metres per second.
+    ///
+    /// Bodies still creeping freeze with their island; one still moving faster than this (a
+    /// piece falling or tumbling off a pile it touches) would freeze in the air, so its island
+    /// stays awake until it is slower.
+    pub island_sleep_straggler_speed: Real,
+
     /// Settings shared by every soft body: tangle recovery, strained-constraint re-sweep, impact
     /// substeps, contact stiffening and FEM solver tuning (see [`SoftBodiesSettings`]).
     ///
@@ -437,6 +446,7 @@ impl Default for IntegrationParameters {
             warmstart_joints: false,
             length_unit: 1.0,
             island_sleep_share: 1.0,
+            island_sleep_straggler_speed: Real::MAX,
             #[cfg(feature = "alloc")]
             soft_bodies: Default::default(),
             #[cfg(feature = "dim3")]

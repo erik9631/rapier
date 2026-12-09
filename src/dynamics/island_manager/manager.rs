@@ -395,7 +395,7 @@ impl IslandManager {
         impulse_joints: &ImpulseJointSet,
         multibody_joints: &MultibodyJointSet,
         soft_bodies: &SoftBodySet,
-        sleep_observations: &[(u32, u32, u32)],
+        sleep_observations: &[(u32, u32, u32, u32)],
         sleep_share: Real,
     ) {
         // First update after construction or deserialization: rebuild the persistent islands
@@ -430,9 +430,9 @@ impl IslandManager {
         let mut chunks: Vec<Vec<RigidBodyHandle>> = Vec::new();
         if !sleep_observations.is_empty() {
             self.persistent.begin_sleep_scan();
-            for (island_id, eligible, seen) in sleep_observations {
+            for (island_id, eligible, seen, moving) in sleep_observations {
                 self.persistent
-                    .observe_bodies_for_sleep(*island_id, (*eligible, *seen));
+                    .observe_bodies_for_sleep(*island_id, (*eligible, *seen, *moving));
             }
 
             let sleepable = self.persistent.finish_sleep_scan(sleep_share);
